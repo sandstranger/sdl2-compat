@@ -2310,6 +2310,7 @@ static SDL_AudioDeviceID AudioDeviceID3to2(SDL_AudioDeviceID id)
    any app could get an unknown event type anyhow, as SDL development progressed or a library registered
    a user event, etc, so we don't bother filtering new SDL3 types out. */
 
+static SDL_JoystickID GetJoystickInstanceFromIndex(int idx);
 static int GetIndexFromJoystickInstance(SDL_JoystickID jid);
 
 static bool ShouldTransformMouseCoordinates(SDL_Renderer *renderer)
@@ -2661,12 +2662,7 @@ static SDL_Event *Event2to3(const SDL2_Event *event2, SDL_Event *event3)
         event3->jbutton.which = JoystickID2to3(event2->jbutton.which);
         break;
     case SDL_EVENT_JOYSTICK_ADDED:
-        if (event2->jdevice.which >= 0 &&
-            event2->jdevice.which < num_joysticks) {
-            event3->jdevice.which = joystick_list[event2->jdevice.which];
-        } else {
-            event3->jdevice.which = 0;
-        }
+        event3->jdevice.which = GetJoystickInstanceFromIndex(event2->jdevice.which);
         break;
     case SDL_EVENT_JOYSTICK_REMOVED:
         event3->jdevice.which = JoystickID2to3(event2->jdevice.which);
@@ -2682,12 +2678,7 @@ static SDL_Event *Event2to3(const SDL2_Event *event2, SDL_Event *event3)
         event3->gbutton.which = JoystickID2to3(event2->cbutton.which);
         break;
     case SDL_EVENT_GAMEPAD_ADDED:
-        if (event2->cdevice.which >= 0 &&
-            event2->cdevice.which < num_joysticks) {
-            event3->gdevice.which = joystick_list[event2->cdevice.which];
-        } else {
-            event3->gdevice.which = 0;
-        }
+        event3->gdevice.which = GetJoystickInstanceFromIndex(event2->cdevice.which);
         break;
     case SDL_EVENT_GAMEPAD_REMOVED:
     case SDL_EVENT_GAMEPAD_REMAPPED:
@@ -10741,62 +10732,86 @@ static void AddJoystickID(SDL_JoystickID id)
 
 static SDL_JoystickID JoystickID2to3(SDL2_JoystickID id)
 {
+    SDL_JoystickID retval = 0;
+
+    SDL3_LockJoysticks();
     if (id >= 0 && id < num_joystick_instances) {
-        return joystick_instance_list[id];
+        retval = joystick_instance_list[id];
     }
-    return 0;
+    SDL3_UnlockJoysticks();
+    return retval;
 }
 
 static SDL2_JoystickID JoystickID3to2(SDL_JoystickID id)
 {
-    SDL2_JoystickID i;
+    SDL2_JoystickID i, retval = -1;
 
+    SDL3_LockJoysticks();
     for (i = 0; i < num_joystick_instances; ++i) {
         if (joystick_instance_list[i] == id) {
-            return i;
+            retval = i;
+            break;
         }
     }
-    return -1;
+    SDL3_UnlockJoysticks();
+    return retval;
 }
 
 static SDL_JoystickID GetJoystickInstanceFromIndex(int idx)
 {
+    SDL_JoystickID retval = 0;
+
+    SDL3_LockJoysticks();
     if ((idx < 0) || (idx >= num_joysticks)) {
         SDL3_SetError("There are %d joysticks available", num_joysticks);
-        return 0;
+    } else {
+        retval = joystick_list[idx];
     }
-    return joystick_list[idx];
+    SDL3_UnlockJoysticks();
+    return retval;
 }
 
-/* !!! FIXME: put a mutex on the joystick and sensor lists. Strictly speaking, this will break if you multithread it, but it doesn't have to crash. */
+/* The joystick lists are used under the joystick lock: a device added from another thread (SDL_AttachVirtualJoystick(),
+ * the launcher's on-screen sticks) refreshes them there, in the event filter, while the app reads them here. SDL3's own lock and
+ * not a mutex of ours: SDL3 holds it as it sends that event, two locks taken in both orders would block both threads for good. */
+/* !!! FIXME: put a mutex on the sensor list. Strictly speaking, this will break if you multithread it, but it doesn't have to crash. */
 
 SDL_DECLSPEC int SDLCALL
 SDL_NumJoysticks(void)
 {
-    int i;
+    int i, retval;
+
+    SDL3_LockJoysticks();
     SDL3_free(joystick_list);
     joystick_list = SDL3_GetJoysticks(&num_joysticks);
     if (joystick_list == NULL) {
         num_joysticks = 0;
-        return -1;
+        retval = -1;
+    } else {
+        for (i = 0; i < num_joysticks; ++i) {
+            AddJoystickID(joystick_list[i]);
+        }
+        retval = num_joysticks;
     }
-    for (i = 0; i < num_joysticks; ++i) {
-        AddJoystickID(joystick_list[i]);
-    }
-    return num_joysticks;
+    SDL3_UnlockJoysticks();
+    return retval;
 }
 
 static int GetIndexFromJoystickInstance(SDL_JoystickID jid)
 {
+    int i, retval = -1;
+
     if (jid != 0) {
-        int i;
+        SDL3_LockJoysticks();
         for (i = 0; i < num_joysticks; i++) {
             if (joystick_list[i] == jid) {
-                return i;
+                retval = i;
+                break;
             }
         }
+        SDL3_UnlockJoysticks();
     }
-    return -1;
+    return retval;
 }
 
 
@@ -11439,23 +11454,34 @@ SDL_SensorOpen(int idx)
 static SDL_HapticID
 GetHapticInstanceFromIndex(int idx)
 {
+    SDL_HapticID retval = 0;
+
+    SDL3_LockJoysticks(); /* the event filter refreshes this list together with the joysticks' */
     if ((idx < 0) || (idx >= num_haptics)) {
         SDL3_SetError("There are %d haptics available", num_haptics);
-        return 0;
+    } else {
+        retval = haptic_list[idx];
     }
-    return haptic_list[idx];
+    SDL3_UnlockJoysticks();
+    return retval;
 }
 
 SDL_DECLSPEC int SDLCALL
 SDL_NumHaptics(void)
 {
+    int retval;
+
+    SDL3_LockJoysticks();
     SDL3_free(haptic_list);
     haptic_list = SDL3_GetHaptics(&num_haptics);
     if (haptic_list == NULL) {
         num_haptics = 0;
-        return -1;
+        retval = -1;
+    } else {
+        retval = num_haptics;
     }
-    return num_haptics;
+    SDL3_UnlockJoysticks();
+    return retval;
 }
 
 SDL_DECLSPEC const char * SDLCALL
@@ -11486,15 +11512,20 @@ SDL_DECLSPEC int SDLCALL
 SDL_HapticIndex(SDL_Haptic *haptic)
 {
     const SDL_HapticID instance_id = SDL3_GetHapticID(haptic);
-    int i;
+    int i, retval = -1;
 
+    SDL3_LockJoysticks();
     for (i = 0; i < num_haptics; ++i) {
         if (instance_id == haptic_list[i]) {
-            return i;
+            retval = i;
+            break;
         }
     }
-    SDL3_SetError("Haptic: Invalid haptic device identifier");
-    return -1;
+    SDL3_UnlockJoysticks();
+    if (retval < 0) {
+        SDL3_SetError("Haptic: Invalid haptic device identifier");
+    }
+    return retval;
 }
 
 SDL_DECLSPEC int SDLCALL
