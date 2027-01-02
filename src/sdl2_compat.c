@@ -8026,7 +8026,7 @@ static SDL_AudioDeviceID OpenAudioDeviceLocked(const char *devicename, int iscap
     }
 
     SDL3_SetAtomicInt(&stream2->device_lock_count, 0);
-    stream2->device_pause_latch = 0;
+    SDL3_SetAtomicInt(&stream2->device_pause_latch, 0);
     stream2->device3 = device3;
 
     if (desired2->callback) {
@@ -8415,7 +8415,7 @@ SDL_PauseAudioDevice(SDL_AudioDeviceID dev, int pause_on)
         if (device3) {
             // prevent deadlocks in complicated threaded scenarios, like https://github.com/libsdl-org/sdl2-compat/issues/499#issuecomment-3024917721
             if (SDL3_GetAtomicInt(&stream2->device_lock_count)) {
-                stream2->device_pause_latch = want_pause ? -1 : 1;
+                SDL3_SetAtomicInt(&stream2->device_pause_latch, want_pause ? -1 : 1);
             } else {
                 if (want_pause) {
                     SDL3_PauseAudioDevice(device3);
@@ -8464,8 +8464,7 @@ SDL_UnlockAudioDevice(SDL_AudioDeviceID dev)
             SDL3_SetAtomicInt(&stream2->device_lock_count, 0);   // uh, whoops?
         } else if (prevval == 1) {
             // prevent deadlocks in complicated threaded scenarios, like https://github.com/libsdl-org/sdl2-compat/issues/499#issuecomment-3024917721
-            const int need_pause_or_resume = stream2->device_pause_latch;
-            stream2->device_pause_latch = 0;
+            const int need_pause_or_resume = SDL3_SetAtomicInt(&stream2->device_pause_latch, 0);
             SDL3_UnlockAudioStream(stream2->stream3);
             if (need_pause_or_resume) {
                 SDL_PauseAudioDevice(dev, (need_pause_or_resume < 0) ? 1 : 0);
